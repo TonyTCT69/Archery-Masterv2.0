@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using ArcheryMaster.Core;
 
 namespace ArcheryMaster.Gameplay
 {
@@ -12,6 +13,8 @@ namespace ArcheryMaster.Gameplay
         [SerializeField] private Transform arrowSpawnPoint;
         [SerializeField] private ArrowProjectile arrowPrefab;
         [SerializeField] private TrajectoryPreview trajectoryPreview;
+        [SerializeField] private GameManager gameManager;
+        [SerializeField] private WorldBounds worldBounds;
 
         [Header("Input actions")]
         [Tooltip("A Vector2 action bound to Pointer/position.")]
@@ -38,6 +41,7 @@ namespace ArcheryMaster.Gameplay
 
         public bool CanShoot => !isAiming && activeArrow == null && Time.time >= nextAllowedShotTime;
         public float CurrentImpulse => currentImpulse;
+        public float NormalizedPower => maximumImpulse > 0f ? currentImpulse / maximumImpulse : 0f;
 
         private void Reset()
         {
@@ -48,9 +52,10 @@ namespace ArcheryMaster.Gameplay
 
         private void OnEnable()
         {
-            if (pointerPositionAction == null || pointerPressAction == null)
+            if (pointerPositionAction == null || pointerPressAction == null || gameplayCamera == null ||
+                arrowSpawnPoint == null || arrowPrefab == null || gameManager == null || worldBounds == null)
             {
-                Debug.LogError("BowController requires pointer position and press actions.", this);
+                Debug.LogError("BowController requires its input actions, camera, spawn point, arrow prefab, GameManager, and WorldBounds references.", this);
                 enabled = false;
                 return;
             }
@@ -85,7 +90,8 @@ namespace ArcheryMaster.Gameplay
 
         private void OnPressStarted(InputAction.CallbackContext context)
         {
-            if (!CanShoot || gameplayCamera == null || arrowSpawnPoint == null || arrowPrefab == null)
+            if (!CanShoot || gameManager == null || gameplayCamera == null ||
+                arrowSpawnPoint == null || arrowPrefab == null || !gameManager.TryBeginAiming())
             {
                 return;
             }
@@ -94,6 +100,7 @@ namespace ArcheryMaster.Gameplay
             Vector2 bowScreenPosition = gameplayCamera.WorldToScreenPoint(arrowSpawnPoint.position);
             if (interactionRadius > 0f && Vector2.Distance(pointerPosition, bowScreenPosition) > interactionRadius)
             {
+                gameManager.CancelAiming();
                 return;
             }
 
@@ -116,11 +123,18 @@ namespace ArcheryMaster.Gameplay
             if (currentImpulse < minimumImpulse)
             {
                 currentImpulse = 0f;
+                gameManager.CancelAiming();
+                return;
+            }
+
+            if (!gameManager.TryLaunchArrow())
+            {
                 return;
             }
 
             activeArrow = Instantiate(arrowPrefab, arrowSpawnPoint.position, Quaternion.identity);
             activeArrow.FlightEnded += OnArrowFlightEnded;
+            activeArrow.Configure(gameManager, worldBounds);
             activeArrow.Launch(aimDirection * currentImpulse);
             nextAllowedShotTime = Time.time + timeBetweenShots;
         }
@@ -168,6 +182,19 @@ namespace ArcheryMaster.Gameplay
         {
             isAiming = false;
             trajectoryPreview?.Hide();
+            gameManager?.CancelAiming();
+        }
+
+        public void SetControlEnabled(bool controlEnabled)
+        {
+            if (controlEnabled)
+            {
+                enabled = true;
+                return;
+            }
+
+            CancelAim();
+            enabled = false;
         }
 
 #if UNITY_EDITOR

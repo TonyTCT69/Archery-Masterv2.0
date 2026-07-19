@@ -1,4 +1,5 @@
 using System;
+using ArcheryMaster.Core;
 using UnityEngine;
 
 namespace ArcheryMaster.Gameplay
@@ -16,10 +17,15 @@ namespace ArcheryMaster.Gameplay
         [Header("Stopping")]
         [Tooltip("Time spent below the rotation speed before the flight is considered finished. Zero disables automatic stopping.")]
         [SerializeField, Min(0f)] private float lowSpeedStopDelay = 0.35f;
+        [SerializeField] private Transform arrowTip;
 
         private Rigidbody2D body;
         private Collider2D arrowCollider;
         private float lowSpeedDuration;
+        private GameManager gameManager;
+        private WorldBounds worldBounds;
+        private float outsideBoundsDuration;
+        private bool impactHandled;
 
         public event Action<ArrowProjectile> FlightEnded;
         public event Action<ArrowProjectile, Collider2D> Hit;
@@ -43,6 +49,20 @@ namespace ArcheryMaster.Gameplay
                 return;
             }
 
+            if (worldBounds != null && !worldBounds.Contains(ImpactReferencePosition))
+            {
+                outsideBoundsDuration += Time.fixedDeltaTime;
+                if (outsideBoundsDuration >= worldBounds.ExitDelay)
+                {
+                    ResolveMiss();
+                    return;
+                }
+            }
+            else
+            {
+                outsideBoundsDuration = 0f;
+            }
+
             Vector2 velocity = body.linearVelocity;
             float minimumSpeedSquared = minimumSpeedToRotate * minimumSpeedToRotate;
             if (velocity.sqrMagnitude >= minimumSpeedSquared)
@@ -59,7 +79,7 @@ namespace ArcheryMaster.Gameplay
                 lowSpeedDuration += Time.fixedDeltaTime;
                 if (lowSpeedDuration >= lowSpeedStopDelay)
                 {
-                    StopFlight();
+                    ResolveMiss();
                 }
             }
         }
@@ -71,6 +91,8 @@ namespace ArcheryMaster.Gameplay
             IsStuck = false;
             IsFlying = true;
             lowSpeedDuration = 0f;
+            outsideBoundsDuration = 0f;
+            impactHandled = false;
             arrowCollider.enabled = true;
             body.simulated = true;
             body.bodyType = RigidbodyType2D.Dynamic;
@@ -78,6 +100,12 @@ namespace ArcheryMaster.Gameplay
             body.linearVelocity = Vector2.zero;
             body.angularVelocity = 0f;
             body.AddForce(impulse, ForceMode2D.Impulse);
+        }
+
+        public void Configure(GameManager manager, WorldBounds bounds)
+        {
+            gameManager = manager;
+            worldBounds = bounds;
         }
 
         /// <summary>Stops the shot without attaching the arrow.</summary>
@@ -112,18 +140,60 @@ namespace ArcheryMaster.Gameplay
 
         private void OnCollisionEnter2D(Collision2D collision)
         {
-            if (IsFlying)
+            if (IsFlying && !impactHandled)
             {
                 Hit?.Invoke(this, collision.collider);
+                HandleImpact(collision.collider, collision.GetContact(0).point);
             }
         }
 
         private void OnTriggerEnter2D(Collider2D other)
         {
-            if (IsFlying)
+            if (IsFlying && !impactHandled)
             {
                 Hit?.Invoke(this, other);
+                HandleImpact(other, other.ClosestPoint(ImpactReferencePosition));
             }
+        }
+
+        private Vector2 ImpactReferencePosition => arrowTip != null ? arrowTip.position : transform.position;
+
+        private void HandleImpact(Collider2D hitCollider, Vector2 impactPoint)
+        {
+            IArrowImpactReceiver receiver = hitCollider.GetComponentInParent<IArrowImpactReceiver>();
+            if (receiver == null || !receiver.TryRegisterImpact(this))
+            {
+                return;
+            }
+
+            impactHandled = true;
+            Vector2 tipOffset = ImpactReferencePosition - (Vector2)transform.position;
+            StickTo(receiver.AttachmentTransform, impactPoint - tipOffset, transform.eulerAngles.z);
+
+            if (receiver.Result == ArrowImpactResult.Victory)
+            {
+                gameManager?.Win();
+            }
+            else
+            {
+                gameManager?.Lose();
+            }
+        }
+
+        private void ResolveMiss()
+        {
+            if (impactHandled)
+            {
+                return;
+            }
+
+            impactHandled = true;
+            body.linearVelocity = Vector2.zero;
+            body.angularVelocity = 0f;
+            body.simulated = false;
+            arrowCollider.enabled = false;
+            StopFlight();
+            gameManager?.Lose();
         }
 
 #if UNITY_EDITOR
